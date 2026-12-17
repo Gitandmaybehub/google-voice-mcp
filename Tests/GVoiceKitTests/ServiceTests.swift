@@ -365,7 +365,7 @@ final class ServiceTests: XCTestCase {
 
     func testDoorNeverGetsForeignNumbers() async throws {
         // The door only knows ten-digit US numbers. A foreign number must never reach it: without its
-        // country code, +36 1 234 5678 (Budapest) would be texted to (361) 234-5678 in Texas.
+        // country code, +36 1 234 5678 (Budapest) would be texted to a number in US area code 361 (Texas).
         let door = dir.appendingPathComponent("gv-bridge/send_door.py")
         let seen = dir.appendingPathComponent("door-phones.txt")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
