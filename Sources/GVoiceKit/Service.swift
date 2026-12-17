@@ -296,7 +296,7 @@ public actor Service {
         var results: [[String: Any]] = []
         for n in numbers {
             // The door takes ten-digit US numbers only. Dropping a foreign country code could turn the
-            // number into a real US one (+36 1 234 5678 into (361) 234-5678), so those never reach it.
+            // number into a real US one (+36 1 234 5678 into a number in US area code 361), so those never reach it.
             guard n.hasPrefix("+1"), n.count == 12 else {
                 results.append(["to": n, "decision": "blocked", "reason": "invalid_phone"])
                 continue
