@@ -41,9 +41,19 @@ public final class Ledger {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    func load() -> [String: Entry] {
-        guard let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? JSONDecoder.gv.decode([String: Entry].self, from: data)) ?? [:]
+    func load() throws -> [String: Entry] {
+        do {
+            let entries = try JSONDecoder.gv.decode([String: Entry].self, from: Data(contentsOf: file))
+            guard entries.values.allSatisfy({ ["pending", "sent", "uncertain", "failed"].contains($0.status) }) else {
+                throw GVError("LEDGER_DAMAGED", "The send history contains an unknown status.")
+            }
+            return entries
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        } catch {
+            throw GVError("SEND_UNCERTAIN", "The send history could not be verified. No new text was sent.",
+                          hint: "Check the conversation and repair the send history before retrying.")
+        }
     }
 
     func save(_ entries: [String: Entry]) throws {
@@ -54,7 +64,7 @@ public final class Ledger {
     /// Claims the key before sending. Returns the earlier result when this exact message already went out.
     public func begin(key: String, to: [String], text: String) throws -> [String: Any]? {
         try store.locked {
-            var entries = load()
+            var entries = try load()
             let fp = Ledger.fingerprint(to, text)
             if let e = entries[key] {
                 guard e.fingerprint == fp else {
@@ -85,7 +95,7 @@ public final class Ledger {
 
     public func finish(key: String, status: String, receipt: SendReceipt? = nil) {
         _ = try? store.locked {
-            var entries = load()
+            var entries = try load()
             guard var e = entries[key] else { return }
             e.status = status
             e.at = Date()
@@ -124,14 +134,15 @@ public struct SendDoor {
     }
 
     public struct Outcome {
-        public var decision: String     // sent or blocked
+        public var decision: String     // sent, blocked, held, or uncertain (the door gave no answer)
         public var reason: String
     }
 
-    /// Hands one text to the door. Only a "sent" decision means it went out.
+    /// Hands one text to the door. Only a "sent" decision means it went out. "uncertain" means the door
+    /// started but never answered (it crashed or was stopped mid-send), so the text may have gone out.
     public func send(phone: String, text: String, key: String?) async -> Outcome {
-        var args = [script, "--phone", phone, "--text", text, "--source", "gvoice"]
-        if let key, !key.isEmpty { args += ["--key", key] }
+        var args = [script, "--phone", phone, "--text=\(text)", "--source", "gvoice"]
+        if let key, !key.isEmpty { args.append("--key=\(key)") }
         let python = self.python
         let cwd = URL(fileURLWithPath: script).deletingLastPathComponent()
         return await withCheckedContinuation { done in
@@ -160,7 +171,8 @@ public struct SendDoor {
                    let decision = obj["decision"] as? String {
                     done.resume(returning: Outcome(decision: decision, reason: obj["reason_code"] as? String ?? ""))
                 } else {
-                    done.resume(returning: Outcome(decision: "blocked", reason: "door_error: no answer from the send door"))
+                    // The door ran, so it may have texted before it died or was stopped. Never call that "blocked".
+                    done.resume(returning: Outcome(decision: "uncertain", reason: "door_error: no answer from the send door"))
                 }
             }
         }

@@ -229,6 +229,10 @@ public struct Pretty {
                 let ok = r["decision"] as? String == "sent"
                 let who = Phone.pretty(r["to"] as? String ?? "")
                 let reason = r["reason"] as? String ?? ""
+                if r["decision"] as? String == "uncertain" {
+                    return yellow("?") + " May have gone out to \(who). The send door gave no answer, "
+                        + "so read the conversation before trying again."
+                }
                 return ok ? green("✓") + " Sent to \(who) through the send door"
                           : red("✗") + " Not sent to \(who). The send door blocked it" + (reason.isEmpty ? "." : ": \(reason).")
             }.joined(separator: "\n")

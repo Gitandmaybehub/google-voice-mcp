@@ -161,6 +161,20 @@ final class SchemaTests: XCTestCase {
 }
 
 final class LedgerTests: XCTestCase {
+    func testDamagedHistoryIsNotReplaced() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ledger = Ledger(store: SessionStore(dir: dir))
+        let damaged = Data("{broken".utf8)
+        try damaged.write(to: ledger.file)
+        XCTAssertThrowsError(try ledger.begin(key: "k", to: ["+15551230001"], text: "hi")) {
+            XCTAssertEqual(($0 as? GVError)?.code, "SEND_UNCERTAIN")
+        }
+        ledger.finish(key: "k", status: "sent")
+        XCTAssertEqual(try Data(contentsOf: ledger.file), damaged)
+    }
+
     func testKeyLifecycle() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
