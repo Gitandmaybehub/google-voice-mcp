@@ -21,6 +21,11 @@ public struct Session: Codable {
     public var email: String?
     public var number: String?
     public var userAgent: String
+    // Older files have no ID. New logins can share the same whole-second timestamp.
+    private var loginID: UUID?
+    public func sameLogin(as other: Session) -> Bool {
+        loginID == other.loginID && signedInAt == other.signedInAt
+    }
     public var signedInAt: Date
     public var rotatedAt: Date?
 
@@ -31,6 +36,7 @@ public struct Session: Codable {
         self.email = email
         self.number = number
         self.userAgent = userAgent
+        self.loginID = UUID()
         self.signedInAt = signedInAt
     }
 }
@@ -61,8 +67,12 @@ public final class SessionStore {
         try writePrivate(data, to: file)
     }
 
-    public func delete() {
-        try? FileManager.default.removeItem(at: file)
+    /// Under the lock, so a save already in progress in another gvoice cannot write the sign-in back after it.
+    public func delete() throws {
+        try locked {
+            do { try FileManager.default.removeItem(at: file) }
+            catch CocoaError.fileNoSuchFile { return }
+        }
     }
 
     public var modified: Date? {
@@ -72,9 +82,12 @@ public final class SessionStore {
     /// Runs `body` while holding an exclusive lock shared by every gvoice process.
     public func locked<T>(_ body: () throws -> T) throws -> T {
         let fd = open(lockFile.path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { return try body() }
+        guard fd >= 0 else { throw GVError("LOCK_FAILED", "Could not open the sign-in and send history lock.") }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw GVError("LOCK_FAILED", "Could not lock the sign-in and send history.")
+        }
         defer { flock(fd, LOCK_UN) }
         return try body()
     }

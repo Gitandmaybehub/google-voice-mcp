@@ -174,21 +174,21 @@ public actor VoiceClient {
         session.email = email
         session.number = number
         guard let store else { return }
-        let signedInAt = session.signedInAt
         _ = try? store.locked {
-            guard var onDisk = try store.load(), abs(onDisk.signedInAt.timeIntervalSince(signedInAt)) < 1 else { return }
+            guard var onDisk = try store.load(), onDisk.sameLogin(as: session) else { return }
             onDisk.email = email
             onDisk.number = number
             try store.save(onDisk)
         }
-        lastFileCheck = Date()
     }
 
     /// Refreshes the short-lived sign-in cookie the way Google's web apps do (about every 10 minutes of use).
     /// Never throws for a failed refresh: the real call that follows reports the actual problem.
     @discardableResult
     public func refreshIfDue(force: Bool = false) async -> Bool {
-        try? reloadIfChanged()
+        // Signed out elsewhere (`gvoice logout`) or a damaged file: nothing to refresh, and refreshing
+        // would write the old sign-in back.
+        do { try reloadIfChanged() } catch { return false }
         let due = force || session.rotatedAt.map { Date().timeIntervalSince($0) > VoiceClient.rotateEvery } ?? true
         guard due else { return true }
         if let store, !force {
@@ -205,7 +205,8 @@ public actor VoiceClient {
         req.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
         req.setValue(session.userAgent, forHTTPHeaderField: "User-Agent")
         if let c = session.jar.header(for: req.url!) { req.setValue(c, forHTTPHeaderField: "Cookie") }
-        guard let (_, http) = try? await transport.send(req) else { return false }
+        let login = session
+        guard let (_, http) = try? await transport.send(req), login.sameLogin(as: session) else { return false }
         let changed = session.jar.absorb(http)
         guard (200..<300).contains(http.statusCode) else { return false }
         session.rotatedAt = Date()
@@ -233,21 +234,22 @@ public actor VoiceClient {
         guard let store else { return }
         guard let mod = store.modified else { throw GVError.signedOut }   // `gvoice logout` ran
         guard mod > lastFileCheck else { return }
-        lastFileCheck = Date()
-        if let fresh = try store.load() { session = fresh }
+        guard let fresh = try store.load() else { throw GVError.signedOut }
+        session = fresh
+        lastFileCheck = mod
     }
 
     func persist(_ changed: [Cookie], markRotated: Bool = false) throws {
         guard let store, !changed.isEmpty || markRotated else { return }
         let rotatedAt = session.rotatedAt
         try store.locked {
-            var onDisk = try store.load() ?? session
+            // No file means `gvoice logout` ran in another process: stay signed out, never recreate it.
+            guard var onDisk = try store.load(), onDisk.sameLogin(as: session) else { return }
             for c in changed { onDisk.jar.set(c) }
             if markRotated { onDisk.rotatedAt = rotatedAt }
             onDisk.jar.dropExpired()
             try store.save(onDisk)
         }
-        lastFileCheck = Date()
     }
 
     // MARK: - HTTP
@@ -301,6 +303,7 @@ public actor VoiceClient {
             attempt += 1
             let data: Data
             let http: HTTPURLResponse
+            let login = session
             do {
                 (data, http) = try await transport.send(request(url, body: body, extra: extra))
             } catch let e as GVError {
@@ -318,7 +321,10 @@ public actor VoiceClient {
                 }
                 throw GVError.network((error as? URLError)?.localizedDescription ?? error.localizedDescription)
             }
-            try persist(session.jar.absorb(http))
+            // Best effort: Google already answered. A failed save must not turn a text Google confirmed
+            // into a "not sent" error (a same-key retry would then text twice). The next call reports
+            // a damaged sign-in file on its own.
+            if login.sameLogin(as: session) { try? persist(session.jar.absorb(http)) }
             switch http.statusCode {
             case 200..<300:
                 return try PB.parse(data)

@@ -57,7 +57,7 @@ final class ThreadShot: NSObject {
             web.load(URLRequest(url: url))
             shown = try await waitForMessages(web, id: id, timeout: wait)
         }
-        await keepRefreshedCookies(web, injected: injected)
+        await keepRefreshedCookies(web, injected: injected, session: session)
         guard shown else {
             throw GVError("SHOT_FAILED", "The conversation did not open on the Google Voice website.",
                           hint: "Try again in a minute.")
@@ -99,9 +99,16 @@ final class ThreadShot: NSObject {
         window = nil
     }
 
+    static func matchesThread(_ href: String, id: String) -> Bool {
+        guard !id.isEmpty, let url = URLComponents(string: href), url.host == "voice.google.com" else { return false }
+        let parts = url.path.split(separator: "/")
+        guard parts.count >= 3, parts[0] == "u", parts[2] == "messages" else { return false }
+        if parts.count == 4 { return parts[3] == id }
+        return parts.count == 3 && url.queryItems?.first(where: { $0.name == "itemId" })?.value == id
+    }
+
     /// Waits until the thread's messages are on screen and have stopped changing.
     func waitForMessages(_ web: WKWebView, id: String, timeout: TimeInterval) async throws -> Bool {
-        let digits = id.filter(\.isNumber)
         let deadline = Date().addingTimeInterval(timeout)
         var last = -1
         var steady = 0
@@ -109,12 +116,12 @@ final class ThreadShot: NSObject {
             try await Task.sleep(nanoseconds: 500_000_000)
             let state = try? await web.evaluateJavaScript("""
                 ({n: document.querySelectorAll('gv-message-item').length, host: location.host,
-                  href: decodeURIComponent(location.href)})
+                  href: location.href})
                 """) as? [String: Any]
             if let host = state?["host"] as? String, host == "accounts.google.com" { throw GVError.sessionExpired }
             let n = state?["n"] as? Int ?? 0
             let href = state?["href"] as? String ?? ""
-            guard n > 0, href.filter(\.isNumber).contains(digits) else {
+            guard n > 0, Self.matchesThread(href, id: id) else {
                 last = -1
                 steady = 0
                 continue
@@ -128,7 +135,7 @@ final class ThreadShot: NSObject {
 
     /// The website may refresh the sign-in cookies while it runs. Keep any it changed, so the saved
     /// sign-in never falls behind the one Google now expects.
-    func keepRefreshedCookies(_ web: WKWebView, injected: [Cookie]) async {
+    func keepRefreshedCookies(_ web: WKWebView, injected: [Cookie], session: Session) async {
         let key = { (c: Cookie) in "\(c.name)|\(c.domain)|\(c.path)" }
         let before = Dictionary(injected.map { (key($0), $0.value) }, uniquingKeysWith: { first, _ in first })
         let all = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
@@ -137,7 +144,7 @@ final class ThreadShot: NSObject {
         }
         guard !changed.isEmpty else { return }
         _ = try? store.locked {
-            guard var saved = try store.load() else { return }
+            guard var saved = try store.load(), saved.sameLogin(as: session) else { return }
             for c in changed { saved.jar.set(c) }
             try store.save(saved)
         }
