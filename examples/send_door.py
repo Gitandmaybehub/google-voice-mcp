@@ -3,7 +3,7 @@
 
 gvoice hands every text to a door before it goes out. The door decides, sends the text with
 "gvoice send --direct" when it is allowed, and prints one line of JSON:
-{"decision": "sent" or "blocked", "reason_code": "..."}
+{"decision": "sent", "blocked" or "uncertain", "reason_code": "..."}
 
 This door only lets texts go to numbers listed in ~/.config/gvoice/allowed_numbers.txt,
 one number per line, written any common way. Copy it, then add your own rules:
@@ -48,14 +48,16 @@ def main():
         answer("blocked", "number_not_allowed")
 
     gvoice = shutil.which("gvoice") or "/opt/homebrew/bin/gvoice"
-    cmd = [gvoice, "send", "--to", a.phone, "--text", a.text, "--direct"]
+    # --text=VALUE keeps a text that starts with a dash from being read as an option.
+    cmd = [gvoice, "send", "--to", a.phone, "--text=" + a.text, "--direct"]
     if a.key:
-        cmd += ["--key", a.key]
+        cmd.append("--key=" + a.key)
     r = subprocess.run(cmd, capture_output=True, text=True)
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        answer("blocked", "send_error")
+        # gvoice ran but gave no answer, so the text may have gone out.
+        answer("uncertain", "send_error")
     if out.get("ok"):
         answer("sent", "allowed")
     code = (out.get("error") or {}).get("code", "send_error")

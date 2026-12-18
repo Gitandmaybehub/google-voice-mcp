@@ -26,7 +26,7 @@ public actor Service {
     public func run(_ command: String, _ args: Args, direct: Bool = false) async throws -> Any {
         switch command {
         case "status": return try await status()
-        case "logout": return logout()
+        case "logout": return try logout()
         case "list": return try await list(args)
         case "search": return try await search(args)
         case "read": return try await read(args)
@@ -58,9 +58,9 @@ public actor Service {
         await c.refreshIfDue()
     }
 
-    public func logout() -> [String: Any] {
+    public func logout() throws -> [String: Any] {
         let had = (try? store.load()) != nil
-        store.delete()
+        try store.delete()
         client = nil
         return ["signedOut": true, "hadSession": had]
     }
@@ -91,7 +91,21 @@ public actor Service {
         let scanCap = unreadOnly ? 1000 : limit
         repeat {
             let size = unreadOnly ? 100 : min(100, limit - picked.count)
-            let page = try await c.listThreads(folder, pageSize: size, messagesPerThread: 1, pageToken: token)
+            var page = try await c.listThreads(folder, pageSize: size, messagesPerThread: 1, pageToken: token)
+            if unreadOnly {
+                let remaining = limit - picked.count
+                let unread = page.threads.indices.filter { !page.threads[$0].read }
+                if unread.count > remaining {
+                    // Ask Google for its own bookmark just before the first omitted unread thread.
+                    let end = unread[remaining]
+                    let prefix = try await c.listThreads(folder, pageSize: end, messagesPerThread: 1, pageToken: token)
+                    guard prefix.next != nil, prefix.threads.map(\.id) == page.threads.prefix(end).map(\.id),
+                          prefix.threads.map(\.read) == page.threads.prefix(end).map(\.read) else {
+                        throw GVError("PAGE_CHANGED", "The unread list changed while paging. Refresh the list and try again.")
+                    }
+                    page = prefix
+                }
+            }
             scanned += page.threads.count
             picked += unreadOnly ? page.threads.filter { !$0.read } : page.threads
             token = page.next
@@ -281,6 +295,12 @@ public actor Service {
         }
         var results: [[String: Any]] = []
         for n in numbers {
+            // The door takes ten-digit US numbers only. Dropping a foreign country code could turn the
+            // number into a real US one (+36 1 234 5678 into a number in US area code 361), so those never reach it.
+            guard n.hasPrefix("+1"), n.count == 12 else {
+                results.append(["to": n, "decision": "blocked", "reason": "invalid_phone"])
+                continue
+            }
             let outcome = await door.send(phone: Phone.tenDigits(n), text: text, key: key)
             results.append(["to": n, "decision": outcome.decision, "reason": outcome.reason])
         }
@@ -289,6 +309,10 @@ public actor Service {
         out["note"] = numbers.count > 1
             ? "The door texts each number on its own. Only \"sent\" means a text went out."
             : "Only \"sent\" means the text went out."
+        if results.contains(where: { $0["decision"] as? String == "uncertain" }) {
+            out["note"] = "\(out["note"]!) \"uncertain\" means the send door gave no answer, so that text may have gone out. "
+                + "Read the conversation before trying again."
+        }
         return out
     }
 

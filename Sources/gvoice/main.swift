@@ -13,7 +13,7 @@ enum CLI {
     }
 
     static func say(_ text: String, to handle: FileHandle = .standardOutput) {
-        handle.write(Data((text + "\n").utf8))
+        try? handle.write(contentsOf: Data((text + "\n").utf8))
     }
 
     static func finish(_ command: String, _ data: Any) -> Never {
@@ -86,7 +86,14 @@ enum CLI {
         var i = 0
         while i < argv.count {   // global options may appear anywhere
             let a = argv[i]
-            if a == "--json" {
+            // Keep option values opaque to the global, help and direct scans below.
+            if i > 0, i + 1 < argv.count,
+               let param = Commands.named(argv[0])?.params.first(where: { $0.flag == a }),
+               param.type != .boolean {
+                let value = argv.remove(at: i + 1)
+                argv[i] = a + "=" + value
+                i += 1
+            } else if a == "--json" {
                 readStdin = true
                 argv.remove(at: i)
             } else if a == "--output" || a.hasPrefix("--output=") {
@@ -122,6 +129,10 @@ enum CLI {
         // --direct skips the send door. It is for the door alone, so it stays out of help, schema, JSON input,
         // and the MCP tools, and the ~/.local/bin/gvoice wrapper on PATH refuses it.
         let direct = ["send", "reply"].contains(spec.name) && rest.contains("--direct")
+        // The wrapper checks the first argument. The door always puts the command first.
+        if direct && CommandLine.arguments.dropFirst().first != command {
+            fail(GVError.invalid("Direct sending is reserved for the send door."))
+        }
         rest.removeAll { direct && $0 == "--direct" }
 
         let args: Args

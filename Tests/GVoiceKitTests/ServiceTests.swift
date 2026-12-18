@@ -175,6 +175,27 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(unread["count"] as? Int, 1)
     }
 
+    func testUnreadPagesKeepTheFirstOmittedConversation() async throws {
+        let second = Fixture.thread("c.SECOND", read: false, [], phones: [Fixture.bob])
+        let g = google { req, _ in
+            guard req.url!.path.hasSuffix("api2thread/list") else { return nil }
+            let body = try! JSONSerialization.jsonObject(with: req.httpBody!)
+            if PB.str(body, 4) == "after-two" { return .init(body: [[second]]) }
+            if PB.int(body, 2) == 2 { return .init(body: [[Fixture.janeThread, Fixture.bobThread], "after-two"]) }
+            return .init(body: [[Fixture.janeThread, Fixture.bobThread, second]])
+        }
+        let s = Service(store: store, transport: g)
+        let spec = Commands.named("list")!
+        let first = try await s.list(Validator.check(["filter": "unread", "limit": 1], spec))
+        let token = try XCTUnwrap(first["nextPage"] as? String)
+        XCTAssertEqual(token, "after-two")
+        XCTAssertEqual(first["count"] as? Int, 1)
+        let last = try await s.list(Validator.check(["filter": "unread", "limit": 1, "page": token], spec))
+        let rows = try XCTUnwrap(last["conversations"] as? [[String: Any]])
+        XCTAssertEqual(rows.first?["conversationId"] as? String, "c.SECOND")
+        XCTAssertNil(last["nextPage"])
+    }
+
     func testReadIsOldestFirstAndPages() async throws {
         let s = Service(store: store, transport: google())
         let out = try await s.read(Validator.check(["id": "(555) 123-0001", "limit": 10], Commands.named("read")!))
@@ -302,14 +323,21 @@ final class ServiceTests: XCTestCase {
         let door = dir.appendingPathComponent("gv-bridge/send_door.py")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
-        import json, sys
-        a = sys.argv
-        phone = a[a.index("--phone") + 1]
+        import argparse, json
+        parser = argparse.ArgumentParser()
+        for name in ("--phone", "--text", "--source", "--key"):
+            parser.add_argument(name)
+        args = parser.parse_args()
+        if args.key:
+            assert (args.text, args.key) == ("-hello", "--example")
+        phone = args.phone
         print("noise")
         print(json.dumps({"decision": "sent" if phone == "5551230001" else "blocked", "reason_code": "ok" if phone == "5551230001" else "opted_out"}))
         """.write(to: door, atomically: true, encoding: .utf8)
         setenv("GVOICE_SEND_DOOR", door.path, 1)
         defer { unsetenv("GVOICE_SEND_DOOR") }
+        let parsed = await SendDoor.locate()!.send(phone: "5551230001", text: "-hello", key: "--example")
+        XCTAssertEqual(parsed.decision, "sent")
         let g = google()
         let s = Service(store: store, transport: g, stamper: FakeStamper())
         let out = try await s.send(Validator.check(["to": [Fixture.jane, Fixture.bob], "text": "hi"], Commands.named("send")!),
@@ -333,6 +361,52 @@ final class ServiceTests: XCTestCase {
         } catch let e as GVError {
             XCTAssertEqual(e.code, "NO_SEND_DOOR")
         }
+    }
+
+    func testDoorNeverGetsForeignNumbers() async throws {
+        // The door only knows ten-digit US numbers. A foreign number must never reach it: without its
+        // country code, +36 1 234 5678 (Budapest) would be texted to a number in US area code 361 (Texas).
+        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        let seen = dir.appendingPathComponent("door-phones.txt")
+        try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        import json, sys
+        a = sys.argv
+        open(\(String(reflecting: seen.path)), "a").write(a[a.index("--phone") + 1] + "\\n")
+        print(json.dumps({"decision": "sent", "reason_code": "sent"}))
+        """.write(to: door, atomically: true, encoding: .utf8)
+        setenv("GVOICE_SEND_DOOR", door.path, 1)
+        defer { unsetenv("GVOICE_SEND_DOOR") }
+        let s = Service(store: store, transport: google(), stamper: FakeStamper())
+        let out = try await s.send(Validator.check(["to": ["+36 1 234 5678", Fixture.jane], "text": "hi"],
+                                                   Commands.named("send")!), direct: false)
+        let results = out["results"] as! [[String: Any]]
+        XCTAssertEqual(results.map { $0["decision"] as! String }, ["blocked", "sent"])
+        XCTAssertEqual(results[0]["reason"] as? String, "invalid_phone")
+        XCTAssertEqual(out["sent"] as? Bool, false)
+        let reply = try await s.reply(Validator.check(["id": "t.+3612345678", "text": "hi"], Commands.named("reply")!),
+                                      direct: false)
+        XCTAssertEqual((reply["results"] as! [[String: Any]])[0]["decision"] as? String, "blocked")
+        XCTAssertEqual(try String(contentsOf: seen, encoding: .utf8), "5551230001\n")   // only the US number
+    }
+
+    func testDoorWithNoAnswerIsUncertainNotBlocked() async throws {
+        // The door ran but gave no answer (it crashed, or gvoice killed it after 5 minutes while its
+        // send was still going). The text may have gone out, so "blocked" (nothing sent) would be wrong.
+        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "print(\"noise\")\n".write(to: door, atomically: true, encoding: .utf8)
+        setenv("GVOICE_SEND_DOOR", door.path, 1)
+        defer { unsetenv("GVOICE_SEND_DOOR") }
+        let s = Service(store: store, transport: google(), stamper: FakeStamper())
+        let out = try await s.send(Validator.check(["to": Fixture.jane, "text": "hi"], Commands.named("send")!), direct: false)
+        let results = out["results"] as! [[String: Any]]
+        XCTAssertEqual(results[0]["decision"] as? String, "uncertain")
+        XCTAssertEqual(out["sent"] as? Bool, false)
+        XCTAssertTrue((out["note"] as? String ?? "").contains("Read the conversation"))
+        let text = Pretty(color: false, width: 80).render("send", out)
+        XCTAssertTrue(text.lowercased().contains("may have gone out"), text)
+        XCTAssertFalse(text.contains("blocked"), text)
     }
 
     func testExpiredSignInRefreshesOnceThenReports() async throws {
@@ -363,16 +437,95 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(g.count("api2thread/list"), 3)
     }
 
+    func testUnavailableLockStopsWrites() throws {
+        try FileManager.default.createDirectory(at: store.lockFile, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.locked { XCTFail("Ran without the lock") })
+        XCTAssertThrowsError(try store.delete())
+        XCTAssertNotNil(try store.load())
+        let ledger = Ledger(store: store)
+        XCTAssertThrowsError(try ledger.begin(key: "k", to: [Fixture.jane], text: "hi"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledger.file.path))
+    }
+
     func testLogoutAndSignedOut() async throws {
         let s = Service(store: store, transport: google())
         _ = try await s.status()
-        _ = await s.logout()
+        _ = try await s.logout()
         do {
             _ = try await s.list(Validator.check([:], Commands.named("list")!))
             XCTFail("expected SIGNED_OUT")
         } catch let e as GVError {
             XCTAssertEqual(e.code, "SIGNED_OUT")
         }
+    }
+
+    func testLogoutElsewhereStaysSignedOut() async throws {
+        // A long-running gvoice (the Account Center MCP server) must never write the old sign-in back
+        // after `gvoice logout` ran in another process.
+        var saved = try store.load()!
+        saved.rotatedAt = Date().addingTimeInterval(-3600)   // the cookie refresh is due
+        try store.save(saved)
+        let g = google()
+        let c = try VoiceClient.open(store: store, transport: g)
+        try store.delete()                                         // `gvoice logout` from another process
+        let refreshed = await c.refreshIfDue()                 // what the MCP server's keep-alive runs
+        XCTAssertFalse(refreshed)
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(g.count("RotateCookies"), 0)
+
+        // Logout lands while a read is in flight and Google hands back a new cookie: still signed out.
+        try Fixture.session(store)
+        let mid = google { req, _ in
+            guard req.url!.path.hasSuffix("api2thread/list") else { return nil }
+            do { try self.store.delete() } catch { XCTFail("Logout failed: \(error)") }
+            return .init(body: [[Fixture.bobThread]],
+                         headers: ["Set-Cookie": "SID=fresh; Domain=.google.com; Path=/; Secure"])
+        }
+        _ = try await Service(store: store, transport: mid).list(Validator.check([:], Commands.named("list")!))
+        XCTAssertNil(try store.load())
+    }
+
+    func testOldResponseCannotOverwriteNewLogin() async throws {
+        let old = try VoiceClient.open(store: store, transport: google())
+        let previous = try XCTUnwrap(store.load())
+        try Fixture.session(store)
+        var fresh = try XCTUnwrap(store.load())
+        fresh.signedInAt = previous.signedInAt
+        try store.save(fresh)
+        try await old.persist([Cookie(name: "SID", value: "stale", domain: "google.com")])
+        XCTAssertEqual(try store.load()?.jar.value("SID"), "sid")
+        try await old.reloadIfChanged()
+        try await old.persist([Cookie(name: "SID", value: "current", domain: "google.com")])
+        XCTAssertEqual(try store.load()?.jar.value("SID"), "current")
+    }
+
+    func testConfirmedSendIsNeverReportedAsFailed() async throws {
+        // Google confirmed the text. Trouble saving its refreshed cookies afterwards must not turn that
+        // into a "not sent" error, or a retry with the same key would text the customer twice.
+        let g = google { req, _ in
+            guard req.url!.path.hasSuffix("api2thread/sendsms") else { return nil }
+            try? Data("not a session".utf8).write(to: self.store.file)
+            return .init(body: [NSNull(), "t.\(Fixture.jane)", "new-msg", 1_700_000_900_000],
+                         headers: ["Set-Cookie": "SID=fresh; Domain=.google.com; Path=/; Secure"])
+        }
+        let s = Service(store: store, transport: g, stamper: FakeStamper())
+        let args = try Validator.check(["to": Fixture.jane, "text": "hi", "key": "k-save"], Commands.named("send")!)
+        let out = try await s.send(args, direct: true)
+        XCTAssertEqual(out["sent"] as? Bool, true)
+        XCTAssertEqual(out["messageId"] as? String, "new-msg")
+
+        await s.keepAlive()
+        for _ in 0..<2 {
+            do {
+                _ = try await s.list(Validator.check([:], Commands.named("list")!))
+                XCTFail("Damaged sign-in was ignored")
+            } catch let e as GVError { XCTAssertEqual(e.code, "SESSION_DAMAGED") }
+        }
+        XCTAssertEqual(g.count("api2thread/list"), 0)
+        try Fixture.session(store)   // the sign-in file is fine again
+        let again = try await s.send(args, direct: true)
+        XCTAssertEqual(again["duplicate"] as? Bool, true)
+        XCTAssertEqual(g.count("api2thread/sendsms"), 1)   // never texted twice
     }
 
     func testMarkRead() async throws {
@@ -405,7 +558,7 @@ final class ServiceTests: XCTestCase {
         let unknown = await server.call("gv_nope", [:])
         XCTAssertEqual(unknown["isError"] as? Bool, true)
 
-        store.delete()
+        try store.delete()
         let status = await server.call("gv_check_login", [:])
         XCTAssertNil(status["isError"])
         XCTAssertEqual(payload(status)["signedIn"] as? Bool, false)
