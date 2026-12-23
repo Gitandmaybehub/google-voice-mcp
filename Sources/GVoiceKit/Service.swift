@@ -112,7 +112,7 @@ public actor Service {
             if page.threads.isEmpty { token = nil }
         } while token != nil && picked.count < limit && scanned < scanCap
         picked = Array(picked.prefix(limit))
-        let render = Render(names: await names(c, picked.flatMap(\.participants)), me: await me(c))
+        let render = Render(names: args.bool("no_names") ? [:] : await names(c, picked.flatMap(\.participants)), me: await me(c))
         var out: [String: Any] = [
             "folder": folderName,
             "count": picked.count,
