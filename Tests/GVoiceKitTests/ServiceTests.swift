@@ -175,6 +175,19 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(unread["count"] as? Int, 1)
     }
 
+    func testListWithoutNamesNeverAsksForContacts() async throws {
+        let g = google()
+        let s = Service(store: store, transport: g)
+        let list = Commands.named("list")!
+        let out = try await s.list(Validator.check(["no_names": true], list))
+        let rows = out["conversations"] as! [[String: Any]]
+        XCTAssertEqual(rows.map { $0["contact"] as? String }, ["(555) 123-0001", "(555) 123-0002"])
+        XCTAssertEqual(rows[0]["conversationId"] as? String, "t.\(Fixture.jane)")
+        XCTAssertEqual(g.count("/Lookup"), 0)
+        _ = try await s.list(Validator.check([:], list))
+        XCTAssertEqual(g.count("/Lookup"), 1)
+    }
+
     func testUnreadPagesKeepTheFirstOmittedConversation() async throws {
         let second = Fixture.thread("c.SECOND", read: false, [], phones: [Fixture.bob])
         let g = google { req, _ in

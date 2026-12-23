@@ -43,7 +43,7 @@ How a door works: gvoice runs it with Python and passes `--phone` (10 digits), `
 
 | Command | What it does |
 |---|---|
-| `gvoice list [--filter unread] [--limit N] [--folder inbox\|archived\|spam\|calls\|voicemail]` | Text conversations, newest first, with contact names |
+| `gvoice list [--filter unread] [--limit N] [--folder inbox\|archived\|spam\|calls\|voicemail] [--no-names]` | Text conversations, newest first, with contact names. `--no-names` skips the name lookup (one request to Google less) |
 | `gvoice search WORDS` | Find conversations by name, number, or words |
 | `gvoice read ID\|NUMBER [--limit N]` | One conversation, oldest to newest. Never marks it read |
 | `gvoice voicemail [--limit N]` | Voicemails with transcripts |
