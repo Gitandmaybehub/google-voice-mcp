@@ -45,6 +45,11 @@ public struct GVError: Error, CustomStringConvertible, Equatable {
         GVError("NETWORK", "Could not reach Google Voice (\(detail)).", hint: "Check the internet connection and try again.")
     }
 
+    /// A good answer in a shape gvoice does not know. Never shown as an empty list.
+    public static let unreadable = GVError(
+        "GOOGLE_ERROR", "Google Voice answered in a form gvoice cannot read, so this is not \"no texts\".",
+        hint: "Try again in a minute. If it stays, Google changed its private servers and gvoice needs a fix in Client.swift.")
+
     public static func google(_ status: Int, _ detail: String) -> GVError {
         GVError("GOOGLE_ERROR", "Google Voice returned an error (HTTP \(status))\(detail.isEmpty ? "" : ": \(detail)").")
     }

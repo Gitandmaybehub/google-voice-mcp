@@ -67,14 +67,22 @@ public actor Service {
 
     // MARK: - Reading
 
-    func names(_ c: VoiceClient, _ phones: [String]) async -> [String: String] {
-        var out: [String: String] = [:]
+    /// Contact names, 100 numbers per request, all requests at once. `missing` is true when Google did not
+    /// answer one of them: a saved contact then shows as a bare number, and the output has to say so.
+    nonisolated func names(_ c: VoiceClient, _ phones: [String]) async -> (known: [String: String], missing: Bool) {
         let unique = phones.uniqued()
-        for start in stride(from: 0, to: unique.count, by: 100) {
-            let chunk = Array(unique[start..<min(start + 100, unique.count)])
-            if let found = try? await c.names(for: chunk) { out.merge(found) { a, _ in a } }
+        return await withTaskGroup(of: [String: String]?.self) { group in
+            for start in stride(from: 0, to: unique.count, by: 100) {
+                let chunk = Array(unique[start..<min(start + 100, unique.count)])
+                group.addTask { try? await c.names(for: chunk) }
+            }
+            var known: [String: String] = [:]
+            var missing = false
+            for await found in group {
+                if let found { known.merge(found) { a, _ in a } } else { missing = true }
+            }
+            return (known, missing)
         }
-        return out
     }
 
     func me(_ c: VoiceClient) async -> String? { await c.session.number }
@@ -112,7 +120,8 @@ public actor Service {
             if page.threads.isEmpty { token = nil }
         } while token != nil && picked.count < limit && scanned < scanCap
         picked = Array(picked.prefix(limit))
-        let render = Render(names: args.bool("no_names") ? [:] : await names(c, picked.flatMap(\.participants)), me: await me(c))
+        let people = args.bool("no_names") ? (known: [:], missing: false) : await names(c, picked.flatMap(\.participants))
+        let render = Render(names: people.known, me: await me(c))
         var out: [String: Any] = [
             "folder": folderName,
             "count": picked.count,
@@ -120,6 +129,7 @@ public actor Service {
         ]
         if let token { out["nextPage"] = token }
         if unreadOnly { out["scanned"] = scanned }
+        if people.missing { out["namesMissing"] = true }
         return out
     }
 
@@ -136,7 +146,7 @@ public actor Service {
             threads += page.threads
             token = page.threads.isEmpty ? nil : page.next
         } while token != nil && threads.count < 500
-        let known = await names(c, threads.flatMap(\.participants))
+        let (known, missing) = await names(c, threads.flatMap(\.participants))
         let render = Render(names: known, me: await me(c))
         let needle = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
         let digits = query.filter(\.isNumber)
@@ -162,12 +172,14 @@ public actor Service {
                 hits.append(row)
             }
         }
-        return [
+        var out: [String: Any] = [
             "query": query,
             "count": hits.count,
             "conversations": hits,
             "searched": "\(threads.count) newest conversations in \(folderName), up to 15 recent messages each",
         ]
+        if missing { out["namesMissing"] = true }
+        return out
     }
 
     nonisolated func fold(_ s: String?) -> String {
@@ -205,11 +217,13 @@ public actor Service {
         }
         t.messages = Array(messages.prefix(limit))
         let senders = t.messages.compactMap(\.sender)
-        let render = Render(names: await names(c, t.participants + senders), me: await me(c))
+        let people = await names(c, t.participants + senders)
+        let render = Render(names: people.known, me: await me(c))
         var out = render.conversation(t)
         out.removeValue(forKey: "lastMessage")
         out.removeValue(forKey: "lastTimestamp")
         out.removeValue(forKey: "lastDirection")
+        if people.missing { out["namesMissing"] = true }
         out["unreadWas"] = !t.read
         out["skipped"] = skipNote != nil
         if let skipNote { out["note"] = skipNote }
@@ -235,8 +249,11 @@ public actor Service {
         found.sort { $0.0.timestamp > $1.0.timestamp }
         found = Array(found.prefix(limit))
         let phones = found.flatMap { [$0.0.sender].compactMap { $0 } + $0.1.participants }
-        let render = Render(names: await names(c, phones), me: await me(c))
-        return ["count": found.count, "voicemails": found.map { render.voicemail($0.0, in: $0.1) }]
+        let people = await names(c, phones)
+        let render = Render(names: people.known, me: await me(c))
+        var out: [String: Any] = ["count": found.count, "voicemails": found.map { render.voicemail($0.0, in: $0.1) }]
+        if people.missing { out["namesMissing"] = true }
+        return out
     }
 
     public func markRead(_ args: Args) async throws -> [String: Any] {
