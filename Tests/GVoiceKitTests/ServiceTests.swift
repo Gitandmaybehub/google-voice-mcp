@@ -188,6 +188,70 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(g.count("/Lookup"), 1)
     }
 
+    func testAChangedAnswerIsNeverAnEmptyList() async throws {
+        let list = Commands.named("list")!
+        func answer(_ body: Any) async -> Result<Int?, Error> {
+            let s = Service(store: store, transport: google { req, _ in
+                req.url!.path.hasSuffix("api2thread/list") ? .init(body: body) : nil
+            })
+            do { return .success(try await s.list(Validator.check(["folder": "calls"], list))["count"] as? Int) }
+            catch { return .failure(error) }
+        }
+        // What Google really sends for an empty page (seen Dec 23, 2026).
+        let empty = try await answer([NSNull(), NSNull(), "v1-x"]).get()
+        XCTAssertEqual(empty, 0)
+        let changed: [Any] = [[Any](), ["threads": [Fixture.janeThread]], ["moved", NSNull(), "v1-x"],
+                              [[["id": "t.1"], ["id": "t.2"]], NSNull(), "v1-x"], Data("<html>Sign in</html>".utf8)]
+        for body in changed {
+            guard case .failure(let error) = await answer(body) else { XCTFail("looked like a list: \(body)"); continue }
+            XCTAssertEqual((error as? GVError)?.code, "GOOGLE_ERROR")
+        }
+    }
+
+    func testAnUnreadableSendAnswerIsUncertain() async throws {
+        let g = google { req, _ in
+            req.url!.path.hasSuffix("sendsms") ? .init(body: Data("<html>".utf8)) : nil
+        }
+        let s = Service(store: store, transport: g, stamper: FakeStamper())
+        do {
+            _ = try await s.send(Validator.check(["to": [Fixture.jane], "text": "hi", "key": "k9"], Commands.named("send")!), direct: true)
+            XCTFail("should throw")
+        } catch let e as GVError {
+            XCTAssertEqual(e.code, "SEND_UNCERTAIN")
+        }
+        XCTAssertEqual(g.count("sendsms"), 1)
+    }
+
+    func testMissingNamesAreSaid() async throws {
+        let g = google { req, _ in req.url!.path.hasSuffix("/Lookup") ? .init(status: 400) : nil }
+        let s = Service(store: store, transport: g)
+        let out = try await s.list(Validator.check([:], Commands.named("list")!))
+        XCTAssertEqual(out["count"] as? Int, 2)
+        XCTAssertEqual(out["namesMissing"] as? Bool, true)
+        let fine = Service(store: store, transport: google())
+        for (name, args) in [("list", [:]), ("search", ["query": "ceramic"]), ("read", ["id": Fixture.jane]), ("voicemail", [:])] as [(String, [String: Any])] {
+            let spec = Commands.named(name)!
+            let good = try await fine.run(name, Validator.check(args, spec)) as! [String: Any]
+            XCTAssertNil(good["namesMissing"], name)
+            let bad = try await s.run(name, Validator.check(args, spec)) as! [String: Any]
+            XCTAssertEqual(bad["namesMissing"] as? Bool, true, name)
+        }
+    }
+
+    func testAStuckReadLeavesTimeForASecondTry() async throws {
+        let g = google { req, n in
+            req.url!.path.hasSuffix("api2thread/list") && n == 1 ? .init(fail: .timedOut) : nil
+        }
+        let s = Service(store: store, transport: g, stamper: FakeStamper())
+        let out = try await s.list(Validator.check([:], Commands.named("list")!))
+        XCTAssertEqual(out["count"] as? Int, 2)
+        let reads = g.requests.filter { $0.url!.path.hasSuffix("api2thread/list") }
+        XCTAssertEqual(reads.map(\.timeoutInterval), [15, 15])
+        // A text keeps the longer wait: it is never tried twice.
+        _ = try await s.send(Validator.check(["to": [Fixture.jane], "text": "hi"], Commands.named("send")!), direct: true)
+        XCTAssertGreaterThanOrEqual(g.requests.last { $0.url!.path.hasSuffix("sendsms") }!.timeoutInterval, 30)
+    }
+
     func testUnreadPagesKeepTheFirstOmittedConversation() async throws {
         let second = Fixture.thread("c.SECOND", read: false, [], phones: [Fixture.bob])
         let g = google { req, _ in

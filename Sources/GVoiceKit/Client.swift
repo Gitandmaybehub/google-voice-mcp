@@ -65,6 +65,11 @@ public actor VoiceClient {
     let transport: Transport
     var lastFileCheck = Date.distantPast
     public static let rotateEvery: TimeInterval = 10 * 60
+    /// How long one read may sit without a single byte before it is asked again. Callers often give a
+    /// whole command 60 seconds, so a stuck connection has to end early enough for a second try to answer.
+    static let readTimeout: TimeInterval = 15
+    /// No new try after this many seconds, so the caller gets the reason instead of having to give up on us.
+    static let retryFor: TimeInterval = 40
 
     public init(session: Session, store: SessionStore?, transport: Transport = URLSessionTransport()) {
         self.session = session
@@ -92,7 +97,12 @@ public actor VoiceClient {
     public func listThreads(_ folder: Folder, pageSize: Int, messagesPerThread: Int = 15,
                             pageToken: String? = nil) async throws -> (threads: [VoiceThread], next: String?) {
         let resp = try await voice("api2thread/list", [folder.code, pageSize, messagesPerThread, pageToken, nil, [nil, 1, 1]])
+        // An empty folder answers [null, null, "version"]. Anything else without rows means Google changed
+        // the answer, and that must never look like "no texts".
+        let rows = PB.at(resp, 1)
+        guard rows is [Any] || rows == nil && PB.str(resp, 3) != nil else { throw GVError.unreadable }
         let threads = PB.list(resp, 1).compactMap(VoiceThread.init(pb:))
+        guard !threads.isEmpty || PB.list(resp, 1).isEmpty else { throw GVError.unreadable }
         let next = PB.str(resp, 2).flatMap { $0.isEmpty ? nil : $0 }
         return (threads, next)
     }
@@ -119,7 +129,7 @@ public actor VoiceClient {
         guard !wanted.isEmpty else { return [:] }
         let url = URL(string: "\(Google.peopleAPI)/Lookup?key=\(Google.apiKey)")!
         let resp = try await call(url, body: PB.encode([243, [1, 2], wanted.map { [nil, $0] as [Any?] }]),
-                                  extra: ["X-Goog-Api-Key": Google.apiKey])
+                                  extra: ["X-Goog-Api-Key": Google.apiKey], tries: 2)
         var out: [String: String] = [:]
         for match in PB.list(resp, 1) {
             guard let phone = PB.str(PB.at(match, 1), 2) else { continue }
@@ -201,6 +211,7 @@ public actor VoiceClient {
         var req = URLRequest(url: URL(string: Google.rotateURL)!)
         req.httpMethod = "POST"
         req.httpBody = Data("[000,\"-0000000000000000000\"]".utf8)
+        req.timeoutInterval = VoiceClient.readTimeout
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
         req.setValue(session.userAgent, forHTTPHeaderField: "User-Agent")
@@ -293,25 +304,29 @@ public actor VoiceClient {
     }
 
     /// Calls one endpoint with retries for flaky networks and one automatic sign-in refresh on 401.
-    func call(_ url: URL, body: Data, extra: [String: String] = [:], retry: Bool = true) async throws -> Any {
+    func call(_ url: URL, body: Data, extra: [String: String] = [:], retry: Bool = true, tries: Int = 4) async throws -> Any {
         try reloadIfChanged()
         await refreshIfDue()
         guard session.jar.value("SAPISID") != nil else { throw GVError.signedOut }
         var attempt = 0
         var refreshed = false
+        let started = Date()
+        func mayTryAgain() -> Bool { attempt < tries && Date().timeIntervalSince(started) < VoiceClient.retryFor }
         while true {
             attempt += 1
             let data: Data
             let http: HTTPURLResponse
             let login = session
             do {
-                (data, http) = try await transport.send(request(url, body: body, extra: extra))
+                var req = request(url, body: body, extra: extra)
+                if retry { req.timeoutInterval = VoiceClient.readTimeout }
+                (data, http) = try await transport.send(req)
             } catch let e as GVError {
                 throw e
             } catch {
                 let failedBeforeSending = (error as? URLError).map { [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
                                                                       .notConnectedToInternet].contains($0.code) } ?? false
-                if (retry || failedBeforeSending) && attempt < 4 {
+                if (retry || failedBeforeSending) && mayTryAgain() {
                     try await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
                     continue
                 }
@@ -327,7 +342,14 @@ public actor VoiceClient {
             if login.sameLogin(as: session) { try? persist(session.jar.absorb(http)) }
             switch http.statusCode {
             case 200..<300:
-                return try PB.parse(data)
+                guard let answer = try? PB.parse(data) else {
+                    guard retry else {   // Google took the text: it may be out
+                        throw GVError("SEND_UNCERTAIN", "Google Voice gave an answer gvoice cannot read, so it is not known whether the text went out.",
+                                      hint: "Read the conversation before trying again.")
+                    }
+                    throw GVError.unreadable
+                }
+                return answer
             case 401, 403:
                 if !refreshed {
                     refreshed = true
@@ -338,7 +360,7 @@ public actor VoiceClient {
             case 404:
                 throw GVError.notFound("That item")
             case 429:
-                if retry && attempt < 3 {
+                if retry && attempt < 3 && mayTryAgain() {
                     try await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
                     continue
                 }
@@ -348,7 +370,7 @@ public actor VoiceClient {
                 }
                 throw GVError.rateLimited
             case 500..<600:
-                if retry && attempt < 4 {
+                if retry && mayTryAgain() {
                     try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
                     continue
                 }
