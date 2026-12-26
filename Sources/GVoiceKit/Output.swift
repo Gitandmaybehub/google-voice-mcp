@@ -233,6 +233,10 @@ public struct Pretty {
                     return yellow("?") + " May have gone out to \(who). The send door gave no answer, "
                         + "so read the conversation before trying again."
                 }
+                if r["decision"] as? String == "held" {
+                    return yellow("•") + " Waiting for approval to text \(who). It goes out once the owner approves it, "
+                        + "so do not send it again."
+                }
                 return ok ? green("✓") + " Sent to \(who) through the send door"
                           : red("✗") + " Not sent to \(who). The send door blocked it" + (reason.isEmpty ? "." : ": \(reason).")
             }.joined(separator: "\n")
