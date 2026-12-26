@@ -486,6 +486,29 @@ final class ServiceTests: XCTestCase {
         XCTAssertFalse(text.contains("blocked"), text)
     }
 
+    func testDoorHoldingATextSaysItWaitsForApproval() async throws {
+        // The door put the text on an approval card. It goes out once approved, so calling it
+        // blocked would lead someone to send it a second time another way.
+        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        import json
+        print(json.dumps({"decision": "held", "reason_code": "held_for_approval"}))
+        """.write(to: door, atomically: true, encoding: .utf8)
+        setenv("GVOICE_SEND_DOOR", door.path, 1)
+        defer { unsetenv("GVOICE_SEND_DOOR") }
+        let s = Service(store: store, transport: google(), stamper: FakeStamper())
+        let out = try await s.send(Validator.check(["to": Fixture.jane, "text": "hi"], Commands.named("send")!), direct: false)
+        let results = out["results"] as! [[String: Any]]
+        XCTAssertEqual(results[0]["decision"] as? String, "held")
+        XCTAssertEqual(out["sent"] as? Bool, false)
+        XCTAssertTrue((out["note"] as? String ?? "").contains("waiting for the owner's approval"))
+        let text = Pretty(color: false, width: 80).render("send", out)
+        XCTAssertTrue(text.contains("Waiting for approval"), text)
+        XCTAssertFalse(text.contains("blocked"), text)
+        XCTAssertFalse(text.contains("Not sent"), text)
+    }
+
     func testExpiredSignInRefreshesOnceThenReports() async throws {
         // 401 first, then fine: one refresh and a retry fix it.
         let g = google { req, n in req.url!.path.hasSuffix("account/get") && n == 1 ? .init(status: 401) : nil }

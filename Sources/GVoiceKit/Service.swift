@@ -330,6 +330,10 @@ public actor Service {
             out["note"] = "\(out["note"]!) \"uncertain\" means the send door gave no answer, so that text may have gone out. "
                 + "Read the conversation before trying again."
         }
+        if results.contains(where: { $0["decision"] as? String == "held" }) {
+            out["note"] = "\(out["note"]!) \"held\" means that text is waiting for the owner's approval and goes out "
+                + "once they approve it. Do not send it again."
+        }
         return out
     }
 
