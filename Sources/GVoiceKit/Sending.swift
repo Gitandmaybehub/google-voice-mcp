@@ -134,7 +134,7 @@ public struct SendDoor {
     }
 
     public struct Outcome {
-        public var decision: String     // sent, blocked, held, or uncertain (the door gave no answer)
+        public var decision: String     // sent, blocked, held (waiting for approval), or uncertain (the door gave no answer)
         public var reason: String
     }
 

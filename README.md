@@ -63,9 +63,9 @@ How a door works: gvoice runs it with Python and passes `--phone` (10 digits), `
 
 **Command line:** output is JSON whenever it is piped: `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. Pass `--json` to read the fields as one JSON object on stdin.
 
-Exit codes: `0` worked, `1` failed (or a send was blocked), `2` bad input, `3` not signed in.
+Exit codes: `0` worked, `1` failed (or a send was blocked or is waiting for approval), `2` bad input, `3` not signed in.
 
-Sends: every number gets a `decision` from the send door. Only `"sent"` means it went out. `"uncertain"` means the door gave no answer, so it may have gone out: read the conversation before retrying. Use one stable `--key` per intended message and reuse it on a retry.
+Sends: every number gets a `decision` from the send door. Only `"sent"` means it went out. `"held"` means it is waiting for the owner's approval and goes out once they approve it: do not send it again. `"uncertain"` means the door gave no answer, so it may have gone out: read the conversation before retrying. Use one stable `--key` per intended message and reuse it on a retry.
 
 Error codes: `SIGNED_OUT`, `INVALID_ARGUMENT`, `NOT_FOUND`, `RATE_LIMITED`, `NETWORK`, `GOOGLE_ERROR`, `NO_SEND_DOOR`, `DOOR_ONE_TO_ONE_ONLY`, `SEND_UNCERTAIN` (it may have gone out: read the conversation before retrying), `SEND_REJECTED` and `STAMP_FAILED` (nothing was sent), `KEY_CONFLICT`, `NO_VOICE_NUMBER`, `SESSION_DAMAGED`, `LEDGER_DAMAGED` and `LOCK_FAILED` (the send history or its lock could not be trusted, so nothing new was sent), `STAMP_UNAVAILABLE`, `LOGIN_OPEN`, `LOGIN_CANCELLED`, `LOGIN_TIMEOUT`, `LOGIN_FAILED`, `SHOT_FAILED`, `WRITE_FAILED`, `INTERNAL`.
 
