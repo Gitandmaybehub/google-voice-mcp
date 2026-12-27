@@ -6,7 +6,7 @@ public enum ParamType {
 
 public struct Param {
     public let name: String            // JSON field and --flag (underscores become dashes on the command line)
-    public var mcpName: String?        // field name in MCP tools when it differs (kept from the earlier hub tools)
+    public var mcpName: String?        // field name in MCP tools when it differs (kept from older tool names)
     public let type: ParamType
     public let help: String
     public var required = false
@@ -70,7 +70,7 @@ public enum Commands {
                               required: true, positional: true),
                         folder,
                         limit(20, "Most conversations to return (1 to 500)."),
-                    ], example: "gvoice search \"ceramic coating\""),
+                    ], example: "gvoice search \"dentist appointment\""),
         CommandSpec(name: "read", mcpName: "gv_read_sms",
                     summary: "Read one conversation, oldest to newest. Reading never marks it read.",
                     params: [
