@@ -23,7 +23,49 @@ ALLOWED = os.path.expanduser("~/.config/gvoice/allowed_numbers.txt")
 
 
 def ten_digits(number):
-    return re.sub(r"\D", "", number)[-10:]
+    text = number.split("#", 1)[0].strip()
+    if not text or not re.fullmatch(r"[\d\s()+.-]+", text):
+        return None
+    digits = re.sub(r"\D", "", text)
+    if len(digits) == 10:
+        return digits
+    if len(digits) == 11 and digits.startswith("1"):
+        return digits[1:]
+    return None
+
+
+def load_allowed(path):
+    allowed = set()
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            entry = line.split("#", 1)[0].strip()
+            if not entry:
+                continue
+            num = ten_digits(entry)
+            if num:
+                allowed.add(num)
+    return allowed
+
+
+def parse_json_output(raw):
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(text):
+        if ch == "{" and (idx == 0 or text[idx - 1] == "\n"):
+            try:
+                obj, end = decoder.raw_decode(text, idx)
+                if isinstance(obj, dict) and not text[end:].strip():
+                    return obj
+            except ValueError:
+                continue
+    return None
 
 
 def answer(decision, reason):
@@ -40,22 +82,21 @@ def main():
     a = p.parse_args()
 
     try:
-        with open(ALLOWED) as f:
-            allowed = {ten_digits(line) for line in f if line.strip() and not line.startswith("#")}
+        allowed = load_allowed(ALLOWED)
     except FileNotFoundError:
         answer("blocked", "no_allowed_numbers_file")
-    if ten_digits(a.phone) not in allowed:
+    phone = ten_digits(a.phone)
+    if not phone or phone not in allowed:
         answer("blocked", "number_not_allowed")
 
     gvoice = shutil.which("gvoice") or "/opt/homebrew/bin/gvoice"
     # --text=VALUE keeps a text that starts with a dash from being read as an option.
-    cmd = [gvoice, "send", "--to", a.phone, "--text=" + a.text, "--direct"]
+    cmd = [gvoice, "send", "--to", phone, "--text=" + a.text, "--direct"]
     if a.key:
         cmd.append("--key=" + a.key)
     r = subprocess.run(cmd, capture_output=True, text=True)
-    try:
-        out = json.loads(r.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
+    out = parse_json_output(r.stdout)
+    if out is None:
         # gvoice ran but gave no answer, so the text may have gone out.
         answer("uncertain", "send_error")
     if out.get("ok"):

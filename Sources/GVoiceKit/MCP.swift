@@ -1,7 +1,7 @@
 import Foundation
 
-/// MCP server over stdin/stdout (newline-delimited JSON-RPC). Tool names match the earlier hub
-/// Google Voice card, so agents that already call gv_list_sms and friends keep working.
+/// MCP server over stdin/stdout (newline-delimited JSON-RPC). Tool names keep compatibility with
+/// older tool names, so MCP clients that already call gv_list_sms and friends keep working.
 public final class MCPServer: @unchecked Sendable {
     let service: Service
     let version: String
@@ -47,7 +47,7 @@ public final class MCPServer: @unchecked Sendable {
     /// its run loop for the send stamp.
     public func serve() {
         Task.detached { [service] in
-            while true {   // keeps the sign-in fresh while the hub keeps this server running
+            while true {   // keeps the sign-in fresh while MCP clients keep this server running
                 try? await Task.sleep(nanoseconds: 20 * 60 * 1_000_000_000)
                 await service.keepAlive()
             }
