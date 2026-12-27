@@ -9,6 +9,8 @@ public enum Paths {
                 .appendingPathComponent("Library/Application Support/gvoice", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
+        // createDirectory leaves an existing folder's mode untouched, so tighten it too.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir
     }
 }
@@ -93,17 +95,44 @@ public final class SessionStore {
     }
 }
 
-/// Writes a file readable only by its owner, atomically (temp file + rename).
+/// Writes a file readable only by its owner, atomically (exclusive temp file + rename).
 public func writePrivate(_ data: Data, to url: URL) throws {
-    let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(getpid()).tmp")
-    FileManager.default.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o600])
-    let handle = try FileHandle(forWritingTo: tmp)
-    try handle.write(contentsOf: data)
-    try handle.synchronize()
-    try handle.close()
-    if rename(tmp.path, url.path) != 0 {
-        try? FileManager.default.removeItem(at: tmp)
+    let dir = url.deletingLastPathComponent()
+    let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString).tmp")
+    let fd = open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+    guard fd >= 0 else {
         throw GVError("WRITE_FAILED", "Could not save \(url.lastPathComponent).")
+    }
+    var closed = false
+    defer {
+        if !closed { close(fd) }
+    }
+    do {
+        guard fchmod(fd, mode_t(0o600)) == 0 else {
+            throw GVError("WRITE_FAILED", "Could not save \(url.lastPathComponent).")
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw GVError("WRITE_FAILED", "Could not save \(url.lastPathComponent).")
+                }
+                written += n
+            }
+        }
+        guard fsync(fd) == 0 else {
+            throw GVError("WRITE_FAILED", "Could not save \(url.lastPathComponent).")
+        }
+        closed = true
+        guard close(fd) == 0, rename(tmp.path, url.path) == 0 else {
+            throw GVError("WRITE_FAILED", "Could not save \(url.lastPathComponent).")
+        }
+    } catch {
+        try? FileManager.default.removeItem(at: tmp)
+        throw error
     }
 }
 
