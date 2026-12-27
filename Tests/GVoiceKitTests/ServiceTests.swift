@@ -81,7 +81,7 @@ enum Fixture {
     ], next: "older-1", phones: [jane])
 
     static let bobThread = thread("t.\(bob)", read: true, [
-        message("m3", 1_699_999_000_000, 10, "Ceramic coating price?", from: bob),
+        message("m3", 1_699_999_000_000, 10, "Tuesday appointment time?", from: bob),
     ], phones: [bob])
 
     static let voicemail: [Any] = ["c.VM1", 0, [["v1", Int64(1_700_000_500_000), me, [NSNull(), bob], 2, 0,
@@ -229,7 +229,7 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(out["count"] as? Int, 2)
         XCTAssertEqual(out["namesMissing"] as? Bool, true)
         let fine = Service(store: store, transport: google())
-        for (name, args) in [("list", [:]), ("search", ["query": "ceramic"]), ("read", ["id": Fixture.jane]), ("voicemail", [:])] as [(String, [String: Any])] {
+        for (name, args) in [("list", [:]), ("search", ["query": "appointment"]), ("read", ["id": Fixture.jane]), ("voicemail", [:])] as [(String, [String: Any])] {
             let spec = Commands.named(name)!
             let good = try await fine.run(name, Validator.check(args, spec)) as! [String: Any]
             XCTAssertNil(good["namesMissing"], name)
@@ -300,7 +300,7 @@ final class ServiceTests: XCTestCase {
 
     func testSearchAndVoicemail() async throws {
         let s = Service(store: store, transport: google())
-        let byWords = try await s.search(Validator.check(["query": "ceramic"], Commands.named("search")!))
+        let byWords = try await s.search(Validator.check(["query": "appointment"], Commands.named("search")!))
         XCTAssertEqual((byWords["conversations"] as! [[String: Any]]).first?["matchedOn"] as? String, "message")
         let byName = try await s.search(Validator.check(["query": "jane"], Commands.named("search")!))
         XCTAssertEqual((byName["conversations"] as! [[String: Any]]).first?["matchedOn"] as? String, "name")
@@ -397,7 +397,7 @@ final class ServiceTests: XCTestCase {
     }
 
     func testSendDoor() async throws {
-        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        let door = dir.appendingPathComponent("send_door/approve.py")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
         import argparse, json
@@ -443,7 +443,7 @@ final class ServiceTests: XCTestCase {
     func testDoorNeverGetsForeignNumbers() async throws {
         // The door only knows ten-digit US numbers. A foreign number must never reach it: without its
         // country code, +36 1 234 5678 (Budapest) would be texted to a number in US area code 361 (Texas).
-        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        let door = dir.appendingPathComponent("send_door/approve.py")
         let seen = dir.appendingPathComponent("door-phones.txt")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
@@ -470,7 +470,7 @@ final class ServiceTests: XCTestCase {
     func testDoorWithNoAnswerIsUncertainNotBlocked() async throws {
         // The door ran but gave no answer (it crashed, or gvoice killed it after 5 minutes while its
         // send was still going). The text may have gone out, so "blocked" (nothing sent) would be wrong.
-        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        let door = dir.appendingPathComponent("send_door/approve.py")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "print(\"noise\")\n".write(to: door, atomically: true, encoding: .utf8)
         setenv("GVOICE_SEND_DOOR", door.path, 1)
@@ -489,7 +489,7 @@ final class ServiceTests: XCTestCase {
     func testDoorHoldingATextSaysItWaitsForApproval() async throws {
         // The door put the text on an approval card. It goes out once approved, so calling it
         // blocked would lead someone to send it a second time another way.
-        let door = dir.appendingPathComponent("gv-bridge/send_door.py")
+        let door = dir.appendingPathComponent("send_door/approve.py")
         try FileManager.default.createDirectory(at: door.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
         import json
@@ -560,7 +560,7 @@ final class ServiceTests: XCTestCase {
     }
 
     func testLogoutElsewhereStaysSignedOut() async throws {
-        // A long-running gvoice (the Account Center MCP server) must never write the old sign-in back
+        // A long-running MCP server must never write the old sign-in back
         // after `gvoice logout` ran in another process.
         var saved = try store.load()!
         saved.rotatedAt = Date().addingTimeInterval(-3600)   // the cookie refresh is due

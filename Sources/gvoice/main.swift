@@ -127,9 +127,9 @@ enum CLI {
         if rest.contains("--help") || rest.contains("-h") { say(help(for: spec)); exit(0) }
 
         // --direct skips the send door. It is for the door alone, so it stays out of help, schema, JSON input,
-        // and the MCP tools, and the ~/.local/bin/gvoice wrapper on PATH refuses it.
+        // and the MCP tools, and an external wrapper on PATH can refuse it.
         let direct = ["send", "reply"].contains(spec.name) && rest.contains("--direct")
-        // The wrapper checks the first argument. The door always puts the command first.
+        // Wrappers typically inspect the first argument, and the door always puts the command first.
         if direct && CommandLine.arguments.dropFirst().first != command {
             fail(GVError.invalid("Direct sending is reserved for the send door."))
         }
